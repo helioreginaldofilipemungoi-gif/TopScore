@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="google" content="notranslate">
+<title>Copa Albasine</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <button class="icon" id="btnLeft" aria-label="Menu"></button>
+  <h1 id="title">Copa Albasine</h1>
+  <span style="width:44px"></span>
+</header>
+<div class="search" id="searchWrap"><input id="q" type="search" placeholder="Pesquisar equipa" aria-label="Pesquisar equipa"></div>
+<main id="content"><div class="empty">A carregar…</div></main>
+<div id="scrim" hidden></div>
+<nav id="drawer" hidden aria-label="Menu">
+  <h2>Copa Albasine</h2>
+  <button data-go="home">Resultados</button>
+  <button data-go="teams">Equipas e jogadores</button>
+  <button data-go="disc">Situação Disciplinar</button>
+</nav>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script src="publico.js"></script>
+</body>
+</html>
