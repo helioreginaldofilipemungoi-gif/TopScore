@@ -1,0 +1,31 @@
+{
+ "id": "./index.html",
+ "name": "Jogos do Bairro",
+ "short_name": "Bairro",
+ "description": "Resultados e classificações do campeonato",
+ "start_url": "./index.html",
+ "scope": "./",
+ "display": "standalone",
+ "orientation": "portrait",
+ "lang": "pt",
+ "background_color": "#f2f4f7",
+ "theme_color": "#1547a8",
+ "icons": [
+  {
+   "src": "icone-publico-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "icone-publico-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  },
+  {
+   "src": "icone-publico-mask-512.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "maskable"
+  }
+ ]
+}
