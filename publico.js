@@ -1,210 +1,232 @@
-const S = { teams: [], players: [], matches: [], events: [], fines: [], regs: [],
-  view: 'home', matchId: null, tab: 'eventos', q: '', err: '' };
-const T = id => S.teams.find(t => t.id === id);
-const P = id => S.players.find(p => p.id === id);
-const tn = id => T(id)?.name || '—';
-
-async function load() {
-  const names = ['teams', 'players', 'matches', 'events', 'fines', 'registrations'];
-  const res = await Promise.all(names.map(n => sb.from(n).select('*')));
-  if (res.some(r => r.error)) {
-    S.err = 'Não foi possível carregar os dados. Tenta novamente.';
-  } else {
-    S.err = '';
-    [S.teams, S.players, S.matches, S.events, S.fines, S.regs] = res.map(r => r.data || []);
-  }
-  draw();
-}
-
-/* ---------- navegação ---------- */
-function go(view, extra = {}) {
-  Object.assign(S, { view }, extra);
-  closeDrawer();
-  draw();
-  window.scrollTo(0, 0);
-}
-function openDrawer() { $('#drawer').hidden = false; $('#scrim').hidden = false; }
-function closeDrawer() { $('#drawer').hidden = true; $('#scrim').hidden = true; }
-
-function chrome() {
-  const sub = S.view !== 'home';
-  const b = $('#btnLeft');
-  b.innerHTML = sub ? ICON.back : ICON.menu;
-  b.setAttribute('aria-label', sub ? 'Voltar' : 'Menu');
-  $('#searchWrap').hidden = sub;
-  $('#title').textContent = { home: 'Copa Albasine', match: 'Jogo', teams: 'Equipas e jogadores', disc: 'Situação Disciplinar' }[S.view];
-  $$('#drawer [data-go]').forEach(x => x.classList.toggle('on', x.dataset.go === S.view));
-}
-
-/* ---------- vistas ---------- */
-function matchCard(m) {
-  const [h, a] = scoreOf(m, S.events);
-  const mid = m.status === 'scheduled'
-    ? `<span class="ko">${esc(fmtDate(m.kickoff)) || '—'}</span>`
-    : `<b class="sc">${h} - ${a}</b>` + (m.status === 'live'
-      ? `<span class="tag live">${liveMinute(m)}</span>` : '<span class="tag fin">Fim</span>');
-  return `<button class="card match" data-match="${m.id}">
-    <span class="t">${badge(T(m.home_team))}<span>${esc(tn(m.home_team))}</span></span>
-    <span class="mid">${mid}</span>
-    <span class="t r"><span>${esc(tn(m.away_team))}</span>${badge(T(m.away_team))}</span>
-  </button>`;
-}
-
-function drawHome() {
-  const q = S.q.trim().toLowerCase();
-  const ms = S.matches.filter(m => !q
-    || tn(m.home_team).toLowerCase().includes(q) || tn(m.away_team).toLowerCase().includes(q));
-  if (!ms.length) return '<div class="empty">Ainda não há jogos.</div>';
-  const rounds = [...new Set(ms.map(m => m.round ?? 0))].sort((a, b) => b - a);
-  return rounds.map(r => `<section><h2 class="rnd">${r ? 'Jornada ' + r : 'Sem jornada'}</h2>`
-    + ms.filter(m => (m.round ?? 0) === r).sort(byTime).map(matchCard).join('') + '</section>').join('');
-}
-
-function evRow(m, e) {
-  const home = e.team_id === m.home_team;
-  let body;
-  if (e.type === 'goal' && e.cancelled) {
-    body = '<span class="x"><i class="ic goal"></i>Golo anulado</span>';
-  } else if (e.type === 'goal') {
-    body = `<i class="ic goal"></i>${esc(P(e.player_id)?.name || 'Golo')}`
-      + (e.assist_id ? `<span class="sub">Assistência: ${esc(P(e.assist_id)?.name)}</span>` : '');
-  } else {
-    body = `<i class="ic ${e.type}"></i>${esc(P(e.player_id)?.name || (e.type === 'red' ? 'Cartão vermelho' : 'Cartão amarelo'))}`;
-  }
-  const cell = `<div class="${home ? 'home' : ''}">${body}</div>`;
-  return `<div class="ev">${home ? cell : '<div></div>'}<div class="m">${e.minute}'</div>${home ? '<div></div>' : cell}</div>`;
-}
-
-function standings(cat) {
-  const ts = S.teams.filter(t => (t.category || '') === (cat || ''));
-  const rows = Object.fromEntries(ts.map(t => [t.id, { t, j: 0, v: 0, e: 0, d: 0, gm: 0, gs: 0 }]));
-  for (const m of S.matches.filter(x => x.status === 'finished')) {
-    const a = rows[m.home_team], b = rows[m.away_team];
-    if (!a || !b) continue;
-    const [h, g] = scoreOf(m, S.events);
-    a.j++; b.j++; a.gm += h; a.gs += g; b.gm += g; b.gs += h;
-    if (h > g) { a.v++; b.d++; } else if (h < g) { b.v++; a.d++; } else { a.e++; b.e++; }
-  }
-  return Object.values(rows).map(r => ({ ...r, pts: r.v * 3 + r.e, dg: r.gm - r.gs }))
-    .sort((x, y) => y.pts - x.pts || y.dg - x.dg || y.gm - x.gm);
-}
-
-function tabLineup(m) {
-  const L = m.lineup || {};
-  const side = k => {
-    const l = L[k] || {};
-    return { st: (l.starters || []).map(P).filter(Boolean), su: (l.subs || []).map(P).filter(Boolean), co: P(l.coach) };
+'use strict';
+(() => {
+  const raiz = document.getElementById('app');
+  const dados = criarDados('publico');
+  let menu = false, pesquisa = '', registar = false, mensagem = '', conta = null, toast = null, vistos = null;
+  const form = { nome: '', email: '', senha: '' };
+  const desenhar = () => montar(raiz, ecra);
+  const fonte = acompanhar(dados, () => { avisarGolos(); desenhar(); });
+  const ir = (caminho) => {
+    menu = false;
+    if (location.hash === '#/' + caminho) desenhar(); else location.hash = '#/' + caminho;
   };
-  const H = side('home'), A = side('away');
-  if (!H.st.length && !A.st.length) return '<div class="empty">Formações ainda não disponíveis.</div>';
-  const li = p => `<li><b>${esc(p.number ?? '')}</b><span>${esc(p.name)}</span></li>`;
-  const extra = (s, name) => `<div class="sec">${esc(name)}</div>`
-    + (s.co ? `<div class="row"><span>Treinador</span><span class="v">${esc(s.co.name)}</span></div>` : '')
-    + (s.su.length ? `<div class="row"><span>Suplentes</span><span class="v" style="white-space:normal;text-align:right">${s.su.map(p => esc((p.number ?? '') + ' ' + p.name)).join(', ')}</span></div>` : '');
-  return `<div class="pitch"><div class="h"><span>${esc(tn(m.home_team))}</span><span>${esc(tn(m.away_team))}</span></div>
-    <ul>${H.st.map(li).join('')}</ul><ul>${A.st.map(li).join('')}</ul></div>`
-    + extra(H, tn(m.home_team)) + extra(A, tn(m.away_team));
-}
+  window.addEventListener('hashchange', () => { menu = false; mensagem = ''; form.senha = ''; desenhar(); window.scrollTo(0, 0); });
+  if (dados.conta) dados.conta.atual().then((e) => { conta = e; desenhar(); }).catch(() => {});
 
-function tabTable(m) {
-  const cat = T(m.home_team)?.category;
-  const rows = standings(cat);
-  if (!rows.length) return '<div class="empty">Sem dados.</div>';
-  return `<table><thead><tr><th>#</th><th>Equipa</th><th>J</th><th>V</th><th>E</th><th>D</th><th>DG</th><th>Pts</th></tr></thead><tbody>`
-    + rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.t.name)}</td><td>${r.j}</td><td>${r.v}</td><td>${r.e}</td><td>${r.d}</td><td>${r.dg}</td><td><b>${r.pts}</b></td></tr>`).join('')
-    + '</tbody></table>';
-}
+  function avisarGolos() {
+    const agora = new Map();
+    for (const m of fonte.bd.matches) for (const e of m.events) if (e.type === 'goal' && !e.annulled) agora.set(m.id + e.id, [m, e]);
+    if (vistos && lerLocal('pb-avisos')) {
+      for (const [k, [m, e]] of agora) {
+        if (vistos.has(k) || !aDecorrer(m)) continue;
+        toast = 'Golo! ' + nomeEquipa(fonte.bd, idEquipa(m, e.team)) + ' · ' + golos(m, 'A') + ' - ' + golos(m, 'B');
+        setTimeout(() => { toast = null; desenhar(); }, 6000);
+      }
+    }
+    vistos = new Set(agora.keys());
+  }
 
-function tabRounds(m) {
-  const ms = S.matches.filter(x => [m.home_team, m.away_team].some(id => id === x.home_team || id === x.away_team))
-    .sort((a, b) => (a.round ?? 0) - (b.round ?? 0));
-  return ms.map(x => `<h2 class="rnd">${x.round ? 'Jornada ' + x.round : 'Jogo'}</h2>` + matchCard(x)).join('');
-}
+  const estadoJogo = (m) => (aDecorrer(m) ? 'AO VIVO · ' + ESTADOS[m.status] + ' · ' + relogio(decorrido(m, dados.agora()))
+    : m.status === 'fim' ? 'Fim' : ESTADOS[m.status]);
+  const meio = (m) => (m.status === 'pre' ? (m.kickoff || '').slice(0, 5) || 'x' : golos(m, 'A') + ' - ' + golos(m, 'B'));
+  const resultado = (bd, m) => nomeEquipa(bd, m.home_id) + ' ' + (m.status === 'pre' ? 'x' : meio(m)) + ' ' + nomeEquipa(bd, m.away_id);
+  const placar = (bd, m, grande) => h('div', { class: grande ? 'placar grande' : 'placar' },
+    h('span', {}, nomeEquipa(bd, m.home_id)), h('span', { class: 'res' }, meio(m)), h('span', {}, nomeEquipa(bd, m.away_id)));
+  const sinal = (m) => h('div', { class: aDecorrer(m) ? 'centro vivo' : 'centro sub', 'data-jogo': m.id }, estadoJogo(m));
+  const item = (texto, sub, classe) => h('div', { class: 'cartao' }, h('span', { class: classe || 'forte' }, texto), sub ? h('span', { class: 'sub' }, sub) : null);
+  const ligacao = (texto, sub, acao) => h('button', { class: 'cartao', onclick: acao }, h('span', { class: 'forte' }, texto), sub ? h('span', { class: 'sub' }, sub) : null);
+  const seccao = (titulo, itens, vazio) => [h('div', { class: 'seccao' }, titulo), itens.length ? itens : item(vazio || 'Sem registos.', '', 'sub')];
+  const ordenar = (a, b) => (b.match_date || '').localeCompare(a.match_date || '') || (a.kickoff || '').localeCompare(b.kickoff || '');
 
-function drawMatch() {
-  const m = S.matches.find(x => x.id === S.matchId);
-  if (!m) return '<div class="empty">Jogo não encontrado.</div>';
-  const [h, a] = scoreOf(m, S.events);
-  const st = m.status === 'live' ? `<span class="tag live">${liveMinute(m)}</span>`
-    : m.status === 'finished' ? '<span class="tag fin">Fim</span>' : `<span class="ko">${esc(fmtDate(m.kickoff))}</span>`;
-  const tabs = [['eventos', 'Eventos'], ['formacoes', 'Formações'], ['tabela', 'Classificação'], ['jornadas', 'Jornadas']];
-  let body = '';
-  if (S.tab === 'eventos') {
-    const ev = S.events.filter(e => e.match_id === m.id)
-      .sort((x, y) => y.minute - x.minute || new Date(y.created_at) - new Date(x.created_at));
-    body = ev.length ? ev.map(e => evRow(m, e)).join('') : '<div class="empty">Sem eventos.</div>';
-  } else if (S.tab === 'formacoes') body = tabLineup(m);
-  else if (S.tab === 'tabela') body = tabTable(m);
-  else body = tabRounds(m);
-  return `<div class="head"><div class="big">
-      <div class="n">${esc(tn(m.home_team))}</div>
-      <div><div class="sc">${m.status === 'scheduled' ? '–' : h + ' - ' + a}</div>${st}</div>
-      <div class="n">${esc(tn(m.away_team))}</div></div>
-      <div class="ko" style="margin-top:6px">${m.round ? 'Jornada ' + m.round : ''}${m.field ? ' · ' + esc(m.field) : ''}</div></div>
-    <div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${S.tab === k}" data-tab="${k}">${l}</button>`).join('')}</div>${body}`;
-}
+  // Todos os jogos por jornada, jogados ou por jogar.
+  function calendario(bd) {
+    const rondas = [...new Set(bd.matches.map((x) => x.round))].sort((a, b) => a - b);
+    return rondas.length ? rondas.map((r) => seccao('Jornada ' + r, bd.matches.filter((x) => x.round === r)
+      .map((x) => ligacao(resultado(bd, x), dataLegivel(x.match_date) + (x.kickoff ? ' ' + x.kickoff.slice(0, 5) : '') + ' · ' + compDe(bd, x.home_id),
+        () => ir('jogo/' + x.id + '/' + (x.status === 'pre' ? 'previa' : 'eventos')))))) : item('O calendário ainda não foi publicado.');
+  }
 
-function drawTeams() {
-  if (!S.teams.length) return '<div class="empty">Ainda não há equipas.</div>';
-  return S.teams.slice().sort((a, b) => a.name.localeCompare(b.name)).map(t => {
-    const ps = S.players.filter(p => p.team_id === t.id)
-      .sort((a, b) => (a.role === 'treinador' ? -1 : 0) - (b.role === 'treinador' ? -1 : 0) || (a.number ?? 999) - (b.number ?? 999));
-    return `<details class="card"><summary><span style="display:flex;gap:10px;align-items:center">${badge(t)}${esc(t.name)}</span></summary>
-      <div class="in-body">${ps.length ? ps.map(p => `<div class="row"><span>${esc(p.name)}${p.role === 'treinador' ? '<small>Treinador</small>' : ''}</span><span class="v">${esc(p.number ?? '')}</span></div>`).join('') : '<div class="empty">Sem jogadores.</div>'}</div></details>`;
-  }).join('');
-}
+  function tabela(bd, marcadas, ids) {
+    const blocos = ids ? [{ nome: compDe(bd, ids[0]), ids }] : competicoes(bd);
+    return [blocos.map((c) => [h('div', { class: 'seccao' }, c.nome), tabelaClassificacao(bd, c.ids, marcadas)]),
+      h('div', { class: 'sub' }, 'Só contam jogos terminados. Vitória 3, empate 1. Desempate: pontos, diferença de golos, golos marcados.')];
+  }
 
-function drawDisc() {
-  const ind = S.fines.filter(f => f.player_id), col = S.fines.filter(f => !f.player_id);
-  const line = (title, sub, f) => `<div class="row"><span>${esc(title)}<small>${esc(sub)}</small></span><span class="v ${f.amount - f.paid > 0 ? 'bad' : ''}">${money(f.amount)}${f.paid ? `<small>Em falta: ${money(f.amount - f.paid)}</small>` : ''}</span></div>`;
-  const sec = (key, title, html, count) => `<details class="card" ${S.open?.[key] ? 'open' : ''} data-key="${key}"><summary>${title}<span class="pill">${count}</span></summary><div class="in-body">${html || '<div class="empty">Sem registos.</div>'}</div></details>`;
-  const indH = ind.map(f => line(P(f.player_id)?.name || '—', `${tn(f.team_id)} · ${KIND[f.kind]}`, f)).join('');
-  const colH = col.map(f => line(tn(f.team_id), KIND[f.kind], f)).join('');
-  const regH = S.regs.map(r => `<div class="row"><span>${esc(tn(r.team_id))}<small>Inscrição: ${money(r.fee)} · Pago: ${money(r.paid)}</small></span><span class="v ${r.fee - r.paid > 0 ? 'bad' : ''}">${money(r.fee - r.paid)}</span></div>`).join('');
-  const owe = S.teams.map(t => {
-    const r = S.regs.find(x => x.team_id === t.id);
-    const f = S.fines.filter(x => x.team_id === t.id).reduce((s, x) => s + (x.amount - x.paid), 0);
-    return { t, total: (r ? r.fee - r.paid : 0) + f };
-  }).filter(x => x.total > 0).sort((a, b) => b.total - a.total);
-  const oweH = owe.map(x => `<div class="row"><span>${esc(x.t.name)}</span><span class="v bad">${money(x.total)}</span></div>`).join('');
-  return `<div class="rnd">Copa Albasine</div>`
-    + sec('ind', 'Multas individuais', indH, ind.length)
-    + sec('col', 'Multas coletivas', colH, col.length)
-    + sec('reg', 'Inscrições', regH, S.regs.length)
-    + sec('owe', 'Valor a pagar', oweH, owe.length);
-}
+  function formacoes(bd, m) {
+    // Disposição 4-4-2 ilustrativa; os nomes são os registados pelo organizador ou administrador.
+    const pos = [[1, 183, 30], [2, 48, 92], [3, 138, 92], [4, 228, 92], [5, 318, 92], [6, 48, 158], [7, 138, 158], [8, 228, 158], [11, 318, 158], [9, 122, 215], [10, 244, 215]];
+    const jogador = (equipa, n, x, y, fora) => h('div', { class: fora ? 'jogador fora' : 'jogador', style: 'left:' + (x / 3.66) + '%;top:' + (y / 5.2) + '%' },
+      h('b', {}, n), h('span', {}, nomeJogador(bd, equipa, n)));
+    const linhas = svg('M8 8h350v504H8zM8 260h350M141 260a42 42 0 1 0 84 0a42 42 0 1 0-84 0M83 8h200v76H83zM83 436h200v76H83z', '0 0 366 520');
+    linhas.style.color = '#fff';
+    return [h('div', { class: 'forte' }, nomeEquipa(bd, m.home_id) + ' · em cima'),
+      h('div', { class: 'campo' }, linhas,
+        pos.map((p) => jogador(m.home_id, p[0], p[1], p[2], false)),
+        pos.map((p) => jogador(m.away_id, p[0], 366 - p[1], 520 - p[2], true))),
+      h('div', { class: 'forte' }, nomeEquipa(bd, m.away_id) + ' · em baixo'),
+      h('div', { class: 'sub' }, 'Disposição ilustrativa (4-4-2).'),
+      h('div', { class: 'duas' }, [m.home_id, m.away_id].map((id) => h('div', { class: 'cartao' },
+        h('b', {}, nomeEquipa(bd, id)),
+        h('span', { class: 'sub' }, 'Treinador'),
+        h('span', {}, treinador(bd, id) || 'Por registar'),
+        h('span', { class: 'sub', style: 'padding-top:8px' }, 'Suplentes'),
+        suplentes(bd, id).length ? suplentes(bd, id).slice(0, MAX_SUPLENTES).map((j) => h('span', {}, h('b', {}, j.number), ' ' + j.name))
+          : h('span', {}, 'Por registar'))))];
+  }
 
-function draw() {
-  chrome();
-  const c = $('#content');
-  if (S.err) { c.innerHTML = `<div class="err">${esc(S.err)}</div>`; return; }
-  c.innerHTML = { home: drawHome, match: drawMatch, teams: drawTeams, disc: drawDisc }[S.view]();
-}
+  function separador(bd, m, aba) {
+    const lados = ['A', 'B'];
+    if (aba === 'eventos') return seccao('Eventos', m.events.slice().reverse().map((e) => {
+      const d = descrever(bd, m, e);
+      return item(e.min + "' · " + d.titulo, d.detalhe, e.annulled ? 'forte riscado' : 'forte');
+    }), 'Sem lances registados.');
+    if (aba === 'formacoes') return formacoes(bd, m);
+    if (aba === 'classificacao') return tabela(bd, [m.home_id, m.away_id], (competicoes(bd).find((c) => c.ids.includes(m.home_id)) || {}).ids);
+    if (aba === 'jornadas') return calendario(bd);
+    if (aba === 'analise') {
+      if (m.status === 'pre') return item('Disponível depois de o jogo começar.');
+      const conta = (lado, f) => m.events.filter((e) => e.team === lado && f(e)).length;
+      const stats = [['Golos', (e) => e.type === 'goal' && !e.annulled], ['Golos anulados', (e) => !!e.annulled],
+        ['Cartões amarelos', (e) => e.type === 'yellow'], ['Cartões vermelhos', (e) => e.type === 'red']];
+      return [seccao('Números do jogo', stats.map((s) => item(s[0] + ': ' + lados.map((l) => conta(l, s[1])).join(' - ')))),
+        seccao('Marcadores', m.events.filter((e) => e.type === 'goal' && !e.annulled).map((e) => item(descrever(bd, m, e).detalhe, e.min + "' · " + nomeEquipa(bd, idEquipa(m, e.team)))), 'Sem golos.')];
+    }
+    // Prévia: só jornadas anteriores.
+    const antes = bd.matches.filter((x) => x.status === 'fim' && x.round < m.round);
+    const tab = classificacao(bd, antes, (competicoes(bd).find((c) => c.ids.includes(m.home_id)) || {}).ids);
+    const ids = [m.home_id, m.away_id];
+    const partes = ids.map((id) => {
+      const meus = antes.filter((x) => x.home_id === id || x.away_id === id).sort((a, b) => b.round - a.round);
+      const i = tab.findIndex((r) => r.id === id), r = tab[i];
+      if (!meus.length || !r) return seccao(nomeEquipa(bd, id) + ' antes do jogo', [], 'Sem jogos anteriores.');
+      const forma = meus.map((x) => { const l = x.home_id === id ? 'A' : 'B'; const f = golos(x, l), c = golos(x, outro(l)); return f > c ? 'V' : f === c ? 'E' : 'D'; });
+      return seccao(nomeEquipa(bd, id) + ' antes do jogo', [item((i + 1) + 'º lugar · ' + r.pts + (r.pts === 1 ? ' ponto' : ' pontos'), 'Golos: ' + r.gm + ' marcados, ' + r.gs + ' sofridos'),
+        item('Forma: ' + forma.join(' '), 'Do mais recente para o mais antigo'), meus.map((x) => item(resultado(bd, x), 'Jornada ' + x.round))]);
+    });
+    const diretos = antes.filter((x) => ids.includes(x.home_id) && ids.includes(x.away_id));
+    return [partes, seccao('Confrontos diretos', diretos.map((x) => item(resultado(bd, x), dataLegivel(x.match_date))), 'Ainda não se defrontaram nesta época.')];
+  }
 
-/* ---------- eventos ---------- */
-$('#btnLeft').addEventListener('click', () => (S.view === 'home' ? openDrawer() : go('home')));
-$('#scrim').addEventListener('click', closeDrawer);
-$('#drawer').addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (b) go(b.dataset.go); });
-$('#q').addEventListener('input', e => { S.q = e.target.value; draw(); });
-$('#content').addEventListener('click', e => {
-  const m = e.target.closest('[data-match]');
-  if (m) return go('match', { matchId: m.dataset.match, tab: 'eventos' });
-  const t = e.target.closest('[data-tab]');
-  if (t) { S.tab = t.dataset.tab; draw(); }
-});
-$('#content').addEventListener('toggle', e => {
-  const d = e.target; if (d.dataset?.key) { S.open = S.open || {}; S.open[d.dataset.key] = d.open; }
-}, true);
+  function resultados(bd) {
+    const q = pesquisa.trim().toLowerCase();
+    const jogos = bd.matches.filter((m) => !q || [m.home_id, m.away_id].some((id) => nomeEquipa(bd, id).toLowerCase().includes(q))).sort(ordenar);
+    const dias = [...new Set(jogos.map((m) => m.match_date))];
+    if (!jogos.length) return item('Nenhum jogo encontrado.');
+    return dias.map((d) => seccao(dataLegivel(d), jogos.filter((m) => m.match_date === d)
+      .map((m) => h('button', { class: 'cartao', onclick: () => ir('jogo/' + m.id + '/' + (m.status === 'pre' ? 'previa' : 'eventos')) }, placar(bd, m), sinal(m)))));
+  }
 
-/* ---------- tempo real ---------- */
-let t0;
-const refresh = () => { clearTimeout(t0); t0 = setTimeout(load, 250); };
-sb.channel('publico')
-  .on('postgres_changes', { event: '*', schema: 'public', table: 'matches' }, refresh)
-  .on('postgres_changes', { event: '*', schema: 'public', table: 'events' }, refresh)
-  .on('postgres_changes', { event: '*', schema: 'public', table: 'fines' }, refresh)
-  .on('postgres_changes', { event: '*', schema: 'public', table: 'registrations' }, refresh)
-  .subscribe();
-setInterval(() => { if (S.matches.some(m => m.status === 'live')) draw(); }, 20000); // atualiza o minuto
-setInterval(load, 60000);                                                          // rede de segurança
-load();
+  const nomesCategorias = ['Multas individuais', 'Multas coletivas', 'Saldo das inscrições', 'Valor a pagar por equipa'];
+  function disciplina(bd, partes) {
+    if (!partes[1]) return ligacao(bd.settings.competition, 'Ver situação disciplinar', () => ir('disciplina/1'));
+    const { individuais, coletivas } = multas(bd), tt = totais(bd), mt = (v) => v + ' MT';
+    const falta = (l) => l.reduce((s, f) => s + (f.paid ? 0 : f.amount), 0);
+    const emFalta = [falta(individuais), falta(coletivas), tt.reduce((s, t) => s + t.inscricao, 0), tt.reduce((s, t) => s + t.total, 0)];
+    const c = partes[2];
+    if (c === undefined) return nomesCategorias.map((n, i) => ligacao(n, 'Em falta: ' + mt(emFalta[i]), () => ir('disciplina/1/' + i)));
+    const linha = (f) => 'Multa ' + mt(f.amount) + ' · Em falta ' + mt(f.paid ? 0 : f.amount);
+    const lista = [
+      () => individuais.map((f) => item(f.player_name, 'Clube: ' + nomeEquipa(bd, f.team_id) + ' · ' + f.reason + ' · ' + linha(f))),
+      () => coletivas.map((f) => item(nomeEquipa(bd, f.team_id), f.reason + ' · ' + linha(f))),
+      () => tt.map((t) => item(t.equipa.name, 'Inscrição ' + mt(bd.settings.fee) + ' · pago ' + mt(t.equipa.fee_paid) + ' · em falta ' + mt(t.inscricao))),
+      () => tt.map((t) => item(t.equipa.name + ' · em falta ' + mt(t.total), 'Inscrição ' + t.inscricao + ' + individuais ' + t.ind + ' + coletivas ' + t.col))
+    ][c];
+    return lista ? seccao('Valor em falta: ' + mt(emFalta[c]), lista()) : null;
+  }
+
+  function jogadores(bd) {
+    const mapa = new Map();
+    const obter = (equipa, n) => { const k = equipa + '-' + n; if (!mapa.has(k)) mapa.set(k, { equipa, n, g: 0, a: 0 }); return mapa.get(k); };
+    for (const p of bd.players) if (p.name) obter(p.team_id, p.number);
+    for (const m of bd.matches) for (const e of m.events.filter((x) => x.type === 'goal' && !x.annulled)) {
+      if (e.player && !e.own) obter(idEquipa(m, e.team), e.player).g++;
+      if (e.assist) obter(idEquipa(m, e.team), e.assist).a++;
+    }
+    return seccao('Golos e assistências', [...mapa.values()].sort((x, y) => y.g - x.g || y.a - x.a || x.equipa - y.equipa || x.n - y.n)
+      .map((p) => item(('Nº ' + p.n + ' ' + nomeJogador(bd, p.equipa, p.n)).trim() + ' · ' + nomeEquipa(bd, p.equipa), 'Golos: ' + p.g + ' · Assistências: ' + p.a)));
+  }
+
+  function paginaConta() {
+    if (!dados.conta) return item('Disponível quando a base de dados estiver ligada.', 'Neste modo de demonstração não escrevas dados reais.');
+    if (conta) return [item('Sessão iniciada', conta), h('button', { onclick: async () => { await dados.conta.sair(); conta = null; desenhar(); } }, 'Terminar sessão')];
+    const campo = (k, rotulo, tipo) => h('label', {}, rotulo, h('input', { type: tipo, 'data-k': k, value: form[k], oninput: (e) => { form[k] = e.target.value; } }));
+    const aba = (v, t) => h('button', { 'aria-pressed': String(registar === v), onclick: () => { registar = v; mensagem = ''; desenhar(); } }, t);
+    return [h('div', { class: 'duas' }, aba(false, 'Iniciar sessão'), aba(true, 'Registar')),
+      registar ? campo('nome', 'Nome', 'text') : null, campo('email', 'Email', 'email'), campo('senha', 'Palavra-passe', 'password'),
+      h('button', { class: 'primario', onclick: async () => {
+        try {
+          if (registar) { await dados.conta.registar(form.email.trim(), form.senha, form.nome.trim()); mensagem = 'Conta criada. Verifica o teu email para confirmar.'; }
+          else { await dados.conta.entrar(form.email.trim(), form.senha); mensagem = ''; }
+          conta = await dados.conta.atual(); form.senha = '';
+        } catch (e) { mensagem = 'Não foi possível: ' + e.message; }
+        desenhar();
+      } }, registar ? 'Registar' : 'Entrar'),
+      mensagem ? h('div', { class: 'aviso' }, mensagem) : null];
+  }
+
+  const PAGINAS = { competicoes: 'Competições', calendario: 'Calendário', equipas: 'Equipas', jogadores: 'Jogadores', transferencias: 'Transferências', disciplina: 'Situação Disciplinar', definicoes: 'Definições', conta: 'Iniciar sessão ou registar' };
+
+  function gaveta() {
+    const fechar = () => { menu = false; desenhar(); };
+    return h('div', { class: 'fundo' }, h('nav', { class: 'gaveta' },
+      h('button', { class: 'escuro linha', onclick: () => ir('conta') }, h('span', { class: 'cresce' }, PAGINAS.conta), svg('M9 5l7 7-7 7')),
+      h('hr', { style: 'width:100%' }),
+      ['definicoes', 'transferencias', 'competicoes', 'calendario', 'equipas', 'jogadores', 'disciplina'].map((p) => h('button', { onclick: () => ir(p) }, PAGINAS[p])),
+      h('button', { onclick: fechar }, 'Fechar')),
+    h('button', { class: 'cresce', 'aria-label': 'Fechar menu', style: 'background:transparent;border:0', onclick: fechar }));
+  }
+
+  function ecra() {
+    const bd = fonte.bd;
+    const partes = location.hash.slice(2).split('/').filter(Boolean);
+    const pagina = partes[0] || '';
+    const topo = h('div', { class: 'topo' },
+      h('div', { class: 'linha' }, h('button', { class: 'icone', 'aria-label': 'Abrir menu', onclick: () => { menu = true; desenhar(); } }, svg('M3 6h18M3 12h18M3 18h18')),
+        h('span', { class: 'cresce titulo' }, 'Jogos do Bairro')),
+      h('input', { type: 'search', 'aria-label': 'Pesquisar equipa', placeholder: 'Pesquisar equipa', 'data-k': 'q', value: pesquisa,
+        oninput: (e) => { pesquisa = e.target.value; if (location.hash.length > 2) history.replaceState(null, '', '#/'); desenhar(); } }));
+    const avisos = [dados.demo ? h('div', { class: 'aviso' }, 'Demonstração: dados de exemplo, só neste navegador.') : null,
+      fonte.semRede ? h('div', { class: 'erro' }, 'Sem rede. Os resultados podem estar desatualizados.') : null];
+    if (!bd) return [topo, avisos, h('div', { class: 'corpo' }, 'A carregar.')];
+    let corpo;
+    if (pagina === 'jogo') {
+      const m = bd.matches.find((x) => x.id === Number(partes[1]));
+      const aba = partes[2] || 'eventos';
+      const abas = [['previa', 'Prévia'], ['eventos', 'Eventos'], ['formacoes', 'Formações'], ['analise', 'Análise'], ['classificacao', 'Classificação'], ['jornadas', 'Jornadas']];
+      corpo = !m ? [seta(() => ir('')), item('Jogo não encontrado.')] : [
+        h('div', { class: 'cartao' }, h('div', { class: 'linha' }, seta(() => ir('')), h('span', { class: 'cresce sub' }, 'Jornada ' + m.round + ' · ' + dataLegivel(m.match_date))), placar(bd, m, true), sinal(m)),
+        h('div', { class: 'abas', style: 'padding:0' }, abas.map((a) => h('button', { 'aria-pressed': String(a[0] === aba), onclick: () => { location.replace('#/jogo/' + m.id + '/' + a[0]); } }, a[1]))),
+        separador(bd, m, aba)];
+    } else if (PAGINAS[pagina]) {
+      const voltar = () => ir(pagina === 'disciplina' && partes.length > 1 ? partes.slice(0, -1).join('/') : '');
+      const equipas = bd.teams.slice().sort((a, b) => a.name.localeCompare(b.name));
+      const conteudo = {
+        competicoes: () => { const cf = configComp(bd); return competicoes(bd).map((c) => { const v = c.nome === 'Todos contra todos' ? cf.ligaVoltas : cf.gruposVoltas;
+          return ligacao(c.nome, c.ids.length + ' equipas · ' + (v === 2 ? '2 voltas' : '1 volta') + ' · ver classificação', () => ir('classificacao')); }); },
+        calendario: () => calendario(bd),
+        equipas: () => equipas.map((t) => ligacao(t.name, compDe(bd, t.id) + ' · Ver jogos', () => { pesquisa = t.name; ir(''); })),
+        jogadores: () => jogadores(bd),
+        transferencias: () => seccao('Transferências', bd.transfers.slice().reverse().map((t) => item(t.player_name + ' · ' + nomeEquipa(bd, t.from_team) + ' para ' + nomeEquipa(bd, t.to_team), t.note)), 'Sem transferências registadas.'),
+        disciplina: () => disciplina(bd, partes),
+        definicoes: () => ligacao('Avisos de golos com a página aberta', lerLocal('pb-avisos') ? 'Ligado' : 'Desligado', () => { guardarLocal('pb-avisos', !lerLocal('pb-avisos')); desenhar(); }),
+        conta: paginaConta
+      }[pagina]();
+      const titulo = pagina === 'disciplina' && partes[2] !== undefined ? nomesCategorias[partes[2]] : PAGINAS[pagina];
+      corpo = [h('div', { class: 'linha' }, seta(voltar), h('span', { class: 'titulo' }, titulo)), conteudo];
+    } else if (pagina === 'classificacao') {
+      corpo = [h('div', { class: 'linha' }, seta(() => ir('competicoes')), h('span', { class: 'titulo' }, 'Classificação')), tabela(bd, [])];
+    } else {
+      corpo = [h('div', { class: 'titulo' }, 'Resultados'), resultados(bd)];
+    }
+    return [topo, avisos, h('main', { class: 'corpo' }, corpo), menu ? gaveta() : null, toast ? h('div', { class: 'toast', role: 'status' }, toast) : null];
+  }
+
+  setInterval(() => {
+    if (!fonte.bd) return;
+    for (const el of raiz.querySelectorAll('[data-jogo]')) {
+      const m = fonte.bd.matches.find((x) => x.id === Number(el.dataset.jogo));
+      if (m) el.textContent = estadoJogo(m);
+    }
+  }, 250);
+  desenhar();
+})();

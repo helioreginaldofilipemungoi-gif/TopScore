@@ -1,7 +1,8 @@
-// Ligação ao Supabase. A chave publicável é pública por desenho.
-// NUNCA coloques aqui a chave "secret" / "service_role".
-const CONFIG = {
-  url: 'https://glrxazzpgdqfvjijctiq.supabase.co',
-  key: 'sb_publishable_toc_rp87zYcI8GpVKKxSUg_Tw5iha8D',
-  nome: 'Copa Albasine'
+// Deixa vazio para o modo de demonstração (dados só neste navegador).
+// Para sincronizar telemóveis, copia estes dois valores do teu projeto Supabase
+// (Project Settings > API). Usa só a chave "anon"/"publishable".
+// NUNCA coloques aqui a chave "service_role" ou "secret".
+window.PB_CONFIG = {
+  url: '',
+  chave: ''
 };

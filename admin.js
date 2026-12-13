@@ -1,231 +1,289 @@
-const A = { session: null, tab: 'jogos', teams: [], players: [], matches: [], tokens: [], events: [], fines: [], regs: [], loginErr: '', finePick: '' };
-const T = id => A.teams.find(t => t.id === id);
-const P = id => A.players.find(p => p.id === id);
-const tn = id => T(id)?.name || '—';
-const TABS = [['jogos', 'Jogos'], ['equipas', 'Equipas'], ['jogadores', 'Jogadores'], ['multas', 'Multas'], ['inscricoes', 'Inscrições']];
+'use strict';
+(() => {
+  const raiz = document.getElementById('app');
+  const dados = criarDados('admin');
+  const A = dados.admin;
+  const LIMITE = 3, BLOQUEIO_MS = 15 * 60 * 1000;
+  const tentativas = () => { const t = lerLocal('pb-tentativas') || { n: 0, ate: 0 }; if (t.ate && t.ate <= Date.now()) return { n: 0, ate: 0 }; return t; };
+  const bloqueadoAte = () => tentativas().ate;
+  let menu = false, vista = null;
+  const CORES = { jornadas: '#1547a8', classificacao: '#12663a', equipas: '#0b6e6e', multas: '#0b6e6e', transferencias: '#0b6e6e', definicoes: '#8a4b00', sobre: '#6b2fa0' };
+  let dentro = null, aba = 'jogos', tokens = [], erro = '', controlo = null, confirmar = null;
+  const f = { email: '', senha: '', round: '', data: '', hora: '', casa: '', fora: '', equipa: '', plantel: '', mEquipa: '', mMotivo: '', mNome: '', mValor: '', pag: {}, equipaLiga: '', equipaGrupo: '', manter: false, ver: false, info: '', grupoNovo: '', tJogador: '', tDe: '', tPara: '', tNota: '' };
+  const desenhar = () => { if (!controlo) montar(raiz, ecra); };
+  setInterval(() => { if (dentro === false && !controlo) { const antes = !!document.querySelector('[data-bloqueio]'); if (antes || bloqueadoAte()) desenhar(); } }, 1000);
+  const fonte = acompanhar(dados, () => {
+    if (controlo) { controlo.desenhar(); controlo.receber(); }
+    if (dentro) lerTokens().then(desenhar); else desenhar();
+  });
+  async function lerTokens() { try { tokens = await A.tokens(); } catch (e) { /* mantém a lista anterior */ } }
+  // Executa uma alteração, mostra o erro se falhar e atualiza o ecrã.
+  async function fazer(acao, depois) {
+    try { await acao(); erro = ''; if (depois) depois(); } catch (e) { erro = 'Não foi guardado: ' + e.message; }
+    await lerTokens(); await fonte.atualizar(); desenhar();
+  }
+  const inteiro = (v) => Math.max(0, Math.floor(Number(v) || 0));
+  const campo = (k, rotulo, extra) => h('label', {}, rotulo, h('input', { 'data-k': k, value: f[k], oninput: (e) => { f[k] = e.target.value; }, onchange: desenhar, ...extra }));
+  const escolha = (k, rotulo, opcoes) => h('label', {}, rotulo, h('select', { 'data-k': k, value: f[k], onchange: (e) => { f[k] = e.target.value; desenhar(); } },
+    h('option', { value: '' }, 'Escolher'), opcoes.map((o) => h('option', { value: o[0] }, o[1]))));
+  const equipas = () => fonte.bd.teams.map((t) => [t.id, t.name + (t.comp === 'grupos' ? ' · Grupo ' + t.grp : '')]);
+  const botaoConfirmar = (id, texto, acao) => h('button', { class: 'perigo', onclick: () => {
+    if (confirmar !== id) { confirmar = id; return desenhar(); }
+    confirmar = null; fazer(acao);
+  } }, confirmar === id ? 'Confirmar: ' + texto.toLowerCase() : texto);
 
-/* ---------- bloqueio visual de tentativas (a proteção real é do servidor) ---------- */
-const LK = 'ca_login';
-const lock = () => { try { return JSON.parse(localStorage.getItem(LK) || '{}'); } catch { return {}; } };
-const setLock = v => { try { localStorage.setItem(LK, JSON.stringify(v)); } catch { /* ignora */ } };
-const lockedMin = () => { const l = lock(); return l.until && l.until > Date.now() ? Math.ceil((l.until - Date.now()) / 60000) : 0; };
+  function linkDe(token) { return new URL('organizador.html', location.href).href + '#t=' + token; }
 
-/* ---------- dados ---------- */
-async function load() {
-  const names = ['teams', 'players', 'matches', 'match_tokens', 'events', 'fines', 'registrations'];
-  const res = await Promise.all(names.map(n => sb.from(n).select('*')));
-  const bad = res.find(r => r.error);
-  if (bad) { toast('Erro a carregar: ' + bad.error.message); }
-  [A.teams, A.players, A.matches, A.tokens, A.events, A.fines, A.regs] = res.map(r => r.data || []);
-  draw();
-}
-async function run(promise, ok) {
-  const r = await promise;
-  if (r.error) { toast('Erro: ' + r.error.message); return null; }
-  if (ok) toast(ok);
-  await load();
-  return r;
-}
-const linkOf = mid => {
-  const t = A.tokens.find(x => x.match_id === mid)?.token;
-  return t ? new URL('organizador.html?t=' + t, location.href).href : '';
-};
+  function abrirJogo(id) {
+    controlo = controloJogo(raiz, {
+      dados, fonte, admin: true, chave: 'pb-admin-jogo-' + id,
+      sair: () => { controlo.fechar(); controlo = null; fonte.atualizar(); desenhar(); },
+      adaptador: {
+        ler: async () => (await dados.ler()).matches.find((m) => m.id === id) || null,
+        guardar: (e, base) => A.guardarJogo(id, e, base),
+        jogador: (team_id, number, name) => A.substituir('players', { team_id, number, name }, ['team_id', 'number']),
+        apagarSuplente: (team_id, number) => A.apagar('players', { team_id, number }),
+        treinador: (id, coach) => A.atualizar('teams', { id }, { coach })
+      }
+    });
+  }
 
-/* ---------- ecrãs ---------- */
-function drawLogin() {
-  const mins = lockedMin();
-  return `<div class="wrap" style="padding-top:24px">
-    <div class="logo" style="display:grid;place-items:center;font-weight:800;font-size:32px;color:var(--acc)">CA</div>
-    <h1 style="text-align:center;margin:0 0 4px">${esc(CONFIG.nome)}</h1>
-    <p class="ko" style="text-align:center;margin:0 0 20px">Administrador</p>
-    <form id="login" class="stack">
-      <label class="lbl" for="em">Email</label><input class="in" id="em" type="email" autocomplete="username" required>
-      <label class="lbl" for="pw">Palavra-passe</label><input class="in" id="pw" type="password" autocomplete="current-password" required>
-      ${A.loginErr ? `<div class="err" style="padding:4px 0">${esc(A.loginErr)}</div>` : ''}
-      ${mins ? `<div class="err" style="padding:4px 0">Demasiadas tentativas. Tenta daqui a ${mins} min.</div>` : ''}
-      <button class="btn pri" ${mins ? 'disabled' : ''}>Entrar</button>
-    </form></div>`;
-}
+  function jogos(bd) {
+    const lista = bd.matches.slice().sort((a, b) => (a.status === 'fim') - (b.status === 'fim') || (a.match_date || '').localeCompare(b.match_date || '') || (a.kickoff || '').localeCompare(b.kickoff || ''));
+    return [h('div', { class: 'sub' }, 'Envia cada link só ao organizador desse jogo. Quem tiver o link controla o jogo.'),
+      lista.map((m) => {
+        const t = tokens.find((x) => x.match_id === m.id);
+        const nome = nomeEquipa(bd, m.home_id) + ' x ' + nomeEquipa(bd, m.away_id);
+        const msg = t ? 'Link para controlar ' + nome + ': ' + linkDe(t.token) : '';
+        return h('div', { class: 'cartao' }, h('b', {}, nome + (m.status === 'pre' ? '' : '  ' + golos(m, 'A') + ' - ' + golos(m, 'B'))),
+          h('span', { class: 'sub' }, 'Jornada ' + m.round + ' · ' + dataLegivel(m.match_date) + ' ' + (m.kickoff || '').slice(0, 5) + ' · ' + ESTADOS[m.status] + ' · ' + compDe(bd, m.home_id)),
+          m.status !== 'fim' && !t ? h('button', { class: 'primario', onclick: () => fazer(() => A.inserir('tokens', { match_id: m.id, token: aleatorio() })) }, 'Gerar link do jogo') : null,
+          m.status !== 'fim' && t ? [h('div', { class: 'copiar' }, msg),
+            h('a', { class: 'botao', href: 'https://wa.me/?text=' + encodeURIComponent(msg), target: '_blank', rel: 'noopener' }, 'Enviar por WhatsApp'),
+            dados.demo ? h('a', { class: 'botao', style: 'background:#10213f', href: linkDe(t.token), target: '_blank' }, 'Abrir como organizador') : null,
+            botaoConfirmar('t' + m.id, 'Cancelar link', () => A.apagar('tokens', { match_id: m.id }))] : null,
+          m.status === 'pre' ? h('button', { onclick: () => {
+            if (!f.data || !f.hora) { erro = 'Escolhe primeiro a data e a hora no formulário "Marcar novo jogo", mais abaixo.'; return desenhar(); }
+            fazer(() => A.atualizar('matches', { id: m.id }, { match_date: f.data, kickoff: f.hora }));
+          } }, 'Definir data e hora (do formulário abaixo)') : null,
+          h('button', { onclick: () => abrirJogo(m.id) }, m.status === 'fim' ? 'Corrigir jogo' : 'Controlar eu'),
+          m.status === 'pre' ? botaoConfirmar('m' + m.id, 'Apagar jogo', () => A.apagar('matches', { id: m.id })) : null);
+      }),
+      h('div', { class: 'seccao' }, 'Marcar novo jogo'),
+      campo('round', 'Jornada', { type: 'number', min: 1 }), campo('data', 'Data', { type: 'date' }), campo('hora', 'Hora', { type: 'time' }),
+      escolha('casa', 'Equipa da casa', equipas()), escolha('fora', 'Equipa visitante', equipas()),
+      h('button', { class: 'primario', onclick: () => {
+        if (!inteiro(f.round) || !f.data || !f.hora || !f.casa || !f.fora || f.casa === f.fora) { erro = 'Preenche tudo e escolhe duas equipas diferentes.'; return desenhar(); }
+        if (compDe(bd, Number(f.casa)) !== compDe(bd, Number(f.fora))) { erro = 'As equipas têm de ser da mesma competição e do mesmo grupo.'; return desenhar(); }
+        fazer(() => A.inserir('matches', { round: inteiro(f.round), match_date: f.data, kickoff: f.hora, home_id: Number(f.casa), away_id: Number(f.fora) }),
+          () => { f.casa = f.fora = f.hora = ''; });
+      } }, 'Marcar jogo')];
+  }
 
-const sel = (id, list, ph, val) => `<select class="in" id="${id}"><option value="">${ph}</option>${list.map(x => `<option value="${x.id}" ${x.id === val ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>`;
+  const seletor = (k, rotulo, opcoes, atual, guardar) => h('label', {}, rotulo,
+    h('select', { 'data-k': k, value: String(atual), onchange: (e) => guardar(Number(e.target.value)) }, opcoes.map((o) => h('option', { value: String(o[0]) }, o[1]))));
+  // Número livre (sem limite de equipas); só impede valores abaixo do que já existe.
+  const numero = (k, rotulo, min, max, atual, guardar) => h('label', {}, rotulo,
+    h('input', { type: 'number', inputmode: 'numeric', min, max, 'data-k': k, value: atual,
+      onchange: (e) => { const v = Math.floor(Number(e.target.value)); if (!(v >= min && v <= max)) { erro = rotulo + ': escolhe um valor entre ' + min + ' e ' + max + '.'; return desenhar(); } guardar(v); } }));
+  const numeros = (de, ate) => Array.from({ length: ate - de + 1 }, (_, i) => [de + i, String(de + i)]);
+  const voltasOp = [[1, '1 volta (só ida)'], [2, '2 voltas (ida e volta)']];
+  const defenir = (mudar) => fazer(() => A.atualizar('settings', { id: 1 }, mudar));
+  // Mostra os cruzamentos por jornada e o botão que cria os jogos que faltam.
+  function cruzamentosBloco(bd, chave, fixos, completo, aviso) {
+    const novos = emFalta(bd, fixos);
+    const porJornada = {};
+    novos.forEach((x) => { (porJornada[x.round] = porJornada[x.round] || []).push(nomeEquipa(bd, x.home_id) + ' x ' + nomeEquipa(bd, x.away_id)); });
+    return [h('div', { class: 'forte' }, 'Cruzamentos'),
+      aviso ? h('div', { class: 'sub' }, aviso) : null,
+      Object.keys(porJornada).map((r) => h('div', { class: 'cartao' }, h('b', {}, 'Jornada ' + r), porJornada[r].map((t) => h('span', { class: 'sub' }, t)))),
+      !novos.length && completo ? h('div', { class: 'sub' }, 'Todos os jogos deste calendário já estão criados.') : null,
+      h('button', { class: 'primario', disabled: !completo || !novos.length, onclick: () => fazer(() => A.inserirVarios('matches', novos)) },
+        'Criar ' + novos.length + ' jogos (sem data nem hora)')];
+  }
 
-function tabJogos() {
-  const list = A.matches.slice().sort((a, b) => (b.round ?? 0) - (a.round ?? 0) || new Date(a.kickoff || 0) - new Date(b.kickoff || 0));
-  return `<form class="card stack" data-form="addMatch">
-    <b>Novo jogo</b>
-    <div class="grid2"><div><label class="lbl" for="mr">Jornada</label><input class="in" id="mr" type="number" min="1"></div>
-      <div><label class="lbl" for="mf">Campo</label><input class="in" id="mf" placeholder="Campo 1"></div></div>
-    <label class="lbl" for="mh">Casa</label>${sel('mh', A.teams, 'Escolher equipa')}
-    <label class="lbl" for="ma">Fora</label>${sel('ma', A.teams, 'Escolher equipa')}
-    <label class="lbl" for="mk">Data e hora</label><input class="in" id="mk" type="datetime-local">
-    <button class="btn pri">Criar jogo</button></form>`
-    + list.map(m => {
-      const [h, a] = scoreOf(m, A.events);
-      const ev = A.events.filter(e => e.match_id === m.id).sort((x, y) => y.minute - x.minute);
-      return `<div class="card">
-        <div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(tn(m.home_team))} ${h} - ${a} ${esc(tn(m.away_team))}</b>
-          <span class="pill ${m.status === 'live' ? 'live' : ''}">${{ scheduled: 'Agendado', live: 'A decorrer', finished: 'Terminado' }[m.status]}</span></div>
-        <div class="ko">${m.round ? 'Jornada ' + m.round : ''}${m.field ? ' · ' + esc(m.field) : ''}${m.kickoff ? ' · ' + esc(fmtDate(m.kickoff)) : ''}</div>
-        <div class="linkbox">${esc(linkOf(m.id))}</div>
-        <div class="grid2" style="margin-bottom:8px">
-          <button class="btn sm" data-copy="${m.id}">Copiar link</button>
-          <button class="btn sm" data-newlink="${m.id}">Novo link</button>
-          <button class="btn sm" data-lineup="${m.id}">Formação</button>
-          <button class="btn sm" data-reset="${m.id}">Repor jogo</button></div>
-        ${ev.length ? `<details><summary class="ko" style="min-height:36px;display:flex;align-items:center">Eventos (${ev.length})</summary>${ev.map(e => `<div class="row"><span>${e.minute}' · ${esc({ goal: 'Golo', yellow: 'Amarelo', red: 'Vermelho' }[e.type])}${e.cancelled ? ' (anulado)' : ''}<small>${esc(tn(e.team_id))} · ${esc(P(e.player_id)?.name || '—')}</small></span><button class="btn bad sm" data-delev="${e.id}">Apagar</button></div>`).join('')}</details>` : ''}
-        <button class="btn bad sm" style="margin-top:8px" data-delmatch="${m.id}">Apagar jogo</button></div>`;
-    }).join('');
-}
+  function listaEquipas(bd) {
+    const sel = Number(f.plantel);
+    const c = configComp(bd);
+    const liga = bd.teams.filter((t) => t.comp !== 'grupos');
+    const usadas = [...new Set(bd.teams.filter((t) => t.comp === 'grupos').map((t) => t.grp))];
+    const letras = [...new Set(Array.from({ length: c.gruposN }, (_, i) => letraGrupo(i)).concat(usadas))].sort(porLetra);
+    const doGrupo = (g) => bd.teams.filter((t) => t.comp === 'grupos' && t.grp === g);
+    const cheio = (g) => doGrupo(g).length >= c.grupoTam;
+    const livres = letras.filter((g) => !cheio(g));
+    const nomeInput = (t) => h('input', { 'data-k': 'e' + t.id, 'aria-label': 'Nome da equipa', maxlength: 40, value: t.name,
+      onchange: (e) => { const n = e.target.value.trim(); if (n) fazer(() => A.atualizar('teams', { id: t.id }, { name: n })); } });
+    const livre = (nome) => nome && !bd.teams.some((t) => t.name.toLowerCase() === nome.toLowerCase());
+    const ligaCompleta = liga.length === c.ligaN;
+    const gruposCompletos = letras.length === c.gruposN && letras.every((g) => doGrupo(g).length === c.grupoTam);
+    const fixosGrupos = (() => {
+      const porVolta = Math.max(0, ...letras.map((g) => { const n = doGrupo(g).length; return n % 2 ? n : n - 1; }));
+      return letras.flatMap((g) => cruzamentos(doGrupo(g).map((t) => t.id), c.gruposVoltas, porVolta));
+    })();
+    return [
+      h('div', { class: 'seccao' }, 'Todos contra todos · ' + liga.length + ' de ' + c.ligaN + ' equipas'),
+      numero('ligaN', 'Quantas equipas participam', Math.max(2, liga.length), 1000, c.ligaN, (v) => defenir({ liga_n: v })),
+      seletor('ligaV', 'Quantas voltas', voltasOp, c.ligaVoltas, (v) => defenir({ liga_voltas: v })),
+      campo('equipaLiga', 'Nova equipa', { maxlength: 40 }),
+      h('button', { class: 'primario', disabled: liga.length >= c.ligaN, onclick: () => {
+        const nome = f.equipaLiga.trim();
+        if (!livre(nome)) { erro = 'Escreve um nome que ainda não exista.'; return desenhar(); }
+        fazer(() => A.inserir('teams', { name: nome, comp: 'liga', grp: '' }), () => { f.equipaLiga = ''; });
+      } }, liga.length >= c.ligaN ? 'Liga completa' : 'Adicionar à liga'),
+      liga.map(nomeInput),
+      liga.length >= 2 ? cruzamentosBloco(bd, 'liga', cruzamentos(liga.map((t) => t.id), c.ligaVoltas), ligaCompleta,
+        ligaCompleta ? '' : 'Faltam ' + Math.max(0, c.ligaN - liga.length) + ' equipas para criar os jogos.') : null,
+      h('div', { class: 'seccao', style: 'padding-top:16px' }, 'Grupos · ' + c.gruposN + ' grupos de ' + c.grupoTam + ' equipas'),
+      numero('gruposN', 'Quantos grupos', Math.max(1, usadas.length), 702, c.gruposN, (v) => defenir({ grupos_n: v })),
+      numero('grupoTam', 'Equipas em cada grupo', Math.max(2, ...letras.map((g) => doGrupo(g).length)), 1000, c.grupoTam, (v) => defenir({ grupo_tam: v })),
+      seletor('gruposV', 'Quantas voltas', voltasOp, c.gruposVoltas, (v) => defenir({ grupos_voltas: v })),
+      campo('equipaGrupo', 'Nova equipa', { maxlength: 40 }),
+      escolha('grupoNovo', 'Grupo', livres.map((g) => [g, 'Grupo ' + g])),
+      h('button', { class: 'primario', disabled: !livres.length, onclick: () => {
+        const nome = f.equipaGrupo.trim();
+        if (!livre(nome) || !f.grupoNovo) { erro = 'Escreve um nome novo e escolhe o grupo.'; return desenhar(); }
+        fazer(() => A.inserir('teams', { name: nome, comp: 'grupos', grp: f.grupoNovo }), () => { f.equipaGrupo = ''; });
+      } }, livres.length ? 'Adicionar ao grupo' : 'Grupos completos'),
+      letras.map((g) => [
+        h('div', { class: 'forte' }, 'Grupo ' + g + ' · ' + doGrupo(g).length + ' de ' + c.grupoTam),
+        doGrupo(g).map((t) => h('div', { class: 'linha' }, h('div', { class: 'cresce' }, nomeInput(t)),
+          h('select', { 'data-k': 'g' + t.id, 'aria-label': 'Grupo de ' + t.name, style: 'width:96px', value: t.grp,
+            onchange: (e) => fazer(() => A.atualizar('teams', { id: t.id }, { grp: e.target.value })) },
+            letras.filter((x) => x === t.grp || !cheio(x)).map((x) => h('option', { value: x }, 'Grupo ' + x)))))]),
+      fixosGrupos.length ? cruzamentosBloco(bd, 'grupos', fixosGrupos, gruposCompletos,
+        gruposCompletos ? '' : 'Cada grupo tem de ter ' + c.grupoTam + ' equipas para criar os jogos.') : null,
+      h('div', { class: 'seccao' }, 'Treinador e jogadores'), escolha('plantel', 'Equipa', equipas()),
+      sel ? editorPlantel(bd, sel, {
+        jogador: async (team_id, number, name) => { await fazer(() => A.substituir('players', { team_id, number, name }, ['team_id', 'number'])); return !erro; },
+        apagar: (team_id, number) => fazer(() => A.apagar('players', { team_id, number })),
+        mudarTreinador: (id, coach) => fazer(() => A.atualizar('teams', { id }, { coach })),
+        redesenhar: desenhar,
+        avisar: (m) => { erro = m; desenhar(); window.scrollTo(0, 0); }
+      }) : null];
+  }
 
-function tabEquipas() {
-  return `<form class="card stack" data-form="addTeam"><b>Nova equipa</b>
-    <label class="lbl" for="tn">Nome</label><input class="in" id="tn" required>
-    <label class="lbl" for="tc">Categoria (opcional)</label><input class="in" id="tc" placeholder="Ex.: Seniores">
-    <label class="lbl" for="tl">Link do logo (opcional)</label><input class="in" id="tl" type="url" placeholder="https://…">
-    <button class="btn pri">Adicionar</button></form>`
-    + A.teams.slice().sort((a, b) => a.name.localeCompare(b.name)).map(t => `<div class="card" style="display:flex;align-items:center;gap:10px">${badge(t)}<span style="flex:1">${esc(t.name)}<small class="ko" style="display:block">${esc(t.category || '')}</small></span><button class="btn bad sm" data-delteam="${t.id}">Apagar</button></div>`).join('');
-}
+  function financas(bd) {
+    const { individuais, coletivas } = multas(bd);
+    return [h('div', { class: 'seccao' }, 'Registar multa'),
+      escolha('mEquipa', 'Equipa', equipas()), escolha('mMotivo', 'Motivo', MOTIVOS.map((m) => [m, m])),
+      campo('mNome', 'Nome da pessoa (deixa vazio para multa coletiva)', { maxlength: 60 }), campo('mValor', 'Valor (MT)', { type: 'number', min: 1 }),
+      h('button', { class: 'primario', onclick: () => {
+        if (!f.mEquipa || !f.mMotivo || !inteiro(f.mValor)) { erro = 'Indica equipa, motivo e valor.'; return desenhar(); }
+        fazer(() => A.inserir('fines', { team_id: Number(f.mEquipa), reason: f.mMotivo, player_name: f.mNome.trim() || null, amount: inteiro(f.mValor), paid: false }),
+          () => { f.mEquipa = f.mMotivo = f.mNome = f.mValor = ''; });
+      } }, 'Registar multa'),
+      h('div', { class: 'seccao' }, 'Multas registadas'),
+      individuais.concat(coletivas).map((m) => h('div', { class: 'cartao' },
+        h('b', {}, (m.player_name ? m.player_name + ' · ' : '') + nomeEquipa(bd, m.team_id) + ' · ' + m.amount + ' MT'),
+        h('span', { class: 'sub' }, m.reason + ' · ' + (m.paid ? 'Paga' : 'Por pagar')),
+        h('button', { onclick: () => fazer(() => m.auto
+          ? A.substituir('red_paid', { match_id: m.match_id, event_id: m.event_id, paid: !m.paid }, ['match_id', 'event_id'])
+          : A.atualizar('fines', { id: m.id }, { paid: !m.paid })) }, m.paid ? 'Anular pagamento' : 'Marcar como paga'),
+        m.auto ? null : botaoConfirmar('f' + m.id, 'Apagar multa', () => A.apagar('fines', { id: m.id })))),
+      h('div', { class: 'seccao' }, 'Pagamento das inscrições'),
+      totais(bd).map(({ equipa: t, inscricao }) => h('div', { class: 'cartao' }, h('b', {}, t.name + ' · em falta ' + inscricao + ' MT'),
+        h('span', { class: 'sub' }, 'Pago ' + t.fee_paid + ' de ' + bd.settings.fee + ' MT'),
+        h('div', { class: 'linha' }, h('input', { type: 'number', 'data-k': 'pg' + t.id, 'aria-label': 'Valor pago por ' + t.name, placeholder: 'Valor (negativo corrige)', value: f.pag[t.id] || '', oninput: (e) => { f.pag[t.id] = e.target.value; } }),
+          h('button', { class: 'escuro', onclick: () => {
+            const v = Math.trunc(Number(f.pag[t.id]) || 0);
+            if (v) fazer(() => A.atualizar('teams', { id: t.id }, { fee_paid: Math.min(bd.settings.fee, Math.max(0, t.fee_paid + v)) }), () => { f.pag[t.id] = ''; });
+          } }, 'Registar'))))];
+  }
 
-function tabJogadores() {
-  const tid = A.pickTeam || '';
-  const ps = A.players.filter(p => p.team_id === tid).sort((a, b) => (a.number ?? 999) - (b.number ?? 999));
-  return `<div class="card stack"><label class="lbl" for="pt" style="margin-top:0">Equipa</label>${sel('pt', A.teams, 'Escolher equipa', tid)}</div>`
-    + (tid ? `<form class="card stack" data-form="addPlayer"><b>Novo jogador ou treinador</b>
-      <label class="lbl" for="pn">Nome</label><input class="in" id="pn" required>
-      <div class="grid2"><div><label class="lbl" for="pu">Número</label><input class="in" id="pu" type="number" min="0"></div>
-      <div><label class="lbl" for="pr">Função</label><select class="in" id="pr"><option value="jogador">Jogador</option><option value="treinador">Treinador</option></select></div></div>
-      <button class="btn pri">Adicionar</button></form>`
-      + ps.map(p => `<div class="row"><span>${esc(p.number ?? '')} ${esc(p.name)}${p.role === 'treinador' ? '<small>Treinador</small>' : ''}</span><button class="btn bad sm" data-delplayer="${p.id}">Apagar</button></div>`).join('') : '');
-}
+  const definicao = (bd, k, rotulo, numero) => h('label', {}, rotulo, h('input', { 'data-k': 's' + k, type: numero ? 'number' : 'text', value: bd.settings[k],
+    onchange: (e) => { const v = numero ? inteiro(e.target.value) : e.target.value.trim(); if (v !== '') fazer(() => A.atualizar('settings', { id: 1 }, { [k]: v })); } }));
+  const definicoes = (bd) => [definicao(bd, 'competition', 'Nome da competição', false), definicao(bd, 'fee', 'Inscrição por equipa (MT)', true),
+    definicao(bd, 'red_fine', 'Multa por cartão vermelho (MT)', true)];
+  const sobre = (bd) => [h('div', { class: 'sub' }, 'Texto sobre a competição e a organização.'),
+    h('textarea', { 'data-k': 'sobre', rows: 10, maxlength: 2000, 'aria-label': 'Sobre nós', value: bd.settings.about || '',
+      onchange: (e) => fazer(() => A.atualizar('settings', { id: 1 }, { about: e.target.value.trim() })) })];
+  const tabela = (bd) => [competicoes(bd).map((c) => [h('div', { class: 'seccao' }, c.nome), tabelaClassificacao(bd, c.ids)]),
+    h('div', { class: 'sub' }, 'Só contam jogos terminados. Vitória 3, empate 1. Desempate: pontos, diferença de golos, golos marcados.')];
+  function jornadas(bd) {
+    const rondas = [...new Set(bd.matches.map((m) => m.round))].sort((a, b) => b - a);
+    if (!rondas.length) return h('div', { class: 'sub' }, 'Ainda não há jogos marcados.');
+    return rondas.map((r) => [h('div', { class: 'seccao' }, 'Jornada ' + r),
+      bd.matches.filter((m) => m.round === r).sort((a, b) => (a.match_date || '').localeCompare(b.match_date || '') || (a.kickoff || '').localeCompare(b.kickoff || '')).map((m) =>
+        h('button', { class: 'cartao', onclick: () => abrirJogo(m.id) },
+          h('span', { class: 'forte' }, nomeEquipa(bd, m.home_id) + (m.status === 'pre' ? ' x ' : ' ' + golos(m, 'A') + ' - ' + golos(m, 'B') + ' ') + nomeEquipa(bd, m.away_id)),
+          h('span', { class: 'sub' }, dataLegivel(m.match_date) + ' ' + (m.kickoff || '').slice(0, 5) + ' · ' + ESTADOS[m.status] + ' · ' + compDe(bd, m.home_id))))]);
+  }
+  function mais(bd) {
+    return [      h('div', { class: 'seccao' }, 'Registar transferência'),
+      campo('tJogador', 'Jogador', { maxlength: 60 }), escolha('tDe', 'De', equipas()), escolha('tPara', 'Para', equipas()), campo('tNota', 'Nota (opcional)', { maxlength: 100 }),
+      h('button', { class: 'primario', onclick: () => {
+        if (!f.tJogador.trim() || !f.tDe || !f.tPara || f.tDe === f.tPara) { erro = 'Indica o jogador e duas equipas diferentes.'; return desenhar(); }
+        fazer(() => A.inserir('transfers', { player_name: f.tJogador.trim(), from_team: Number(f.tDe), to_team: Number(f.tPara), note: f.tNota.trim() }),
+          () => { f.tJogador = f.tDe = f.tPara = f.tNota = ''; });
+      } }, 'Registar transferência'),
+      bd.transfers.map((t) => h('div', { class: 'cartao' }, h('b', {}, t.player_name), h('span', { class: 'sub' }, nomeEquipa(bd, t.from_team) + ' para ' + nomeEquipa(bd, t.to_team)),
+        botaoConfirmar('tr' + t.id, 'Apagar', () => A.apagar('transfers', { id: t.id }))))];
+  }
 
-function tabMultas() {
-  const tid = A.finePick || '';
-  const ps = A.players.filter(p => p.team_id === tid);
-  return `<form class="card stack" data-form="addFine"><b>Nova multa</b>
-    <label class="lbl" for="ft">Equipa</label>${sel('ft', A.teams, 'Escolher equipa', tid)}
-    <label class="lbl" for="fp">Pessoa (vazio = multa coletiva)</label><select class="in" id="fp"><option value="">Coletiva</option>${ps.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>
-    <label class="lbl" for="fk">Motivo</label><select class="in" id="fk">${Object.entries(KIND).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
-    <label class="lbl" for="fa">Valor (MT)</label><input class="in" id="fa" type="number" min="0" step="0.01" required>
-    <button class="btn pri">Registar multa</button></form>`
-    + A.fines.slice().sort((a, b) => new Date(b.created_at) - new Date(a.created_at)).map(f => `<div class="card">
-      <b>${esc(P(f.player_id)?.name || 'Coletiva')}</b> · ${esc(tn(f.team_id))}<div class="ko">${KIND[f.kind]} · ${money(f.amount)} · em falta ${money(f.amount - f.paid)}</div>
-      <div style="display:flex;gap:8px;margin-top:8px"><input class="in" style="flex:1" type="number" min="0" step="0.01" value="${f.paid}" data-paid="${f.id}" aria-label="Valor pago">
-      <button class="btn sm" data-savepaid="${f.id}">Guardar pago</button><button class="btn bad sm" data-delfine="${f.id}">Apagar</button></div></div>`).join('');
-}
-
-function tabInscricoes() {
-  return A.teams.slice().sort((a, b) => a.name.localeCompare(b.name)).map(t => {
-    const r = A.regs.find(x => x.team_id === t.id) || { fee: 0, paid: 0 };
-    return `<div class="card"><b>${esc(t.name)}</b>
-      <div class="grid2"><div><label class="lbl">Inscrição (MT)</label><input class="in" type="number" min="0" step="0.01" value="${r.fee}" data-fee="${t.id}"></div>
-      <div><label class="lbl">Pago (MT)</label><input class="in" type="number" min="0" step="0.01" value="${r.paid}" data-rpaid="${t.id}"></div></div>
-      <button class="btn sm" style="margin-top:8px" data-savereg="${t.id}">Guardar</button></div>`;
-  }).join('') || '<div class="empty">Cria primeiro as equipas.</div>';
-}
-
-function draw() {
-  const app = $('#app');
-  if (!A.session) { app.innerHTML = drawLogin(); return; }
-  const body = { jogos: tabJogos, equipas: tabEquipas, jogadores: tabJogadores, multas: tabMultas, inscricoes: tabInscricoes }[A.tab]();
-  app.innerHTML = `<header class="top" style="margin:0 -16px"><span style="width:8px"></span><h1 style="text-align:left">Administrador</h1><button class="btn sm" id="out">Sair</button></header>
-    <div class="tabs" role="tablist">${TABS.map(([k, l]) => `<button role="tab" aria-selected="${A.tab === k}" data-tab="${k}">${l}</button>`).join('')}</div>${body}`;
-}
-
-/* ---------- formação ---------- */
-function lineupDialog(mid) {
-  const m = A.matches.find(x => x.id === mid), dlg = $('#dlg');
-  const L = m.lineup || {};
-  const side = (key, tid) => {
-    const l = L[key] || {}, ps = A.players.filter(p => p.team_id === tid);
-    const cur = p => (l.starters || []).includes(p.id) ? 'S' : (l.subs || []).includes(p.id) ? 'U' : '';
-    const coaches = ps.filter(p => p.role === 'treinador');
-    return `<div class="sec">${esc(tn(tid))}</div>
-      <label class="lbl">Treinador</label><select class="in" data-coach="${key}"><option value="">—</option>${coaches.map(p => `<option value="${p.id}" ${l.coach === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>`
-      + ps.filter(p => p.role === 'jogador').sort((a, b) => (a.number ?? 999) - (b.number ?? 999)).map(p => `<div class="row"><span>${esc(p.number ?? '')} ${esc(p.name)}</span>
-        <select class="in" style="width:130px;min-height:38px" data-lp="${key}:${p.id}"><option value="">—</option><option value="S" ${cur(p) === 'S' ? 'selected' : ''}>Titular</option><option value="U" ${cur(p) === 'U' ? 'selected' : ''}>Suplente</option></select></div>`).join('');
-  };
-  dlg.innerHTML = `<h2 style="margin:0">Formação</h2><p class="ko" style="margin:4px 0 0">Máximo 11 titulares e 7 suplentes por equipa.</p>
-    <div style="max-height:60vh;overflow:auto">${side('home', m.home_team)}${side('away', m.away_team)}</div>
-    <div class="grid2" style="margin-top:12px"><button class="btn" id="cx" type="button">Cancelar</button><button class="btn pri" id="ok" type="button">Guardar</button></div>`;
-  dlg.showModal();
-  $('#cx', dlg).onclick = () => dlg.close();
-  $('#ok', dlg).onclick = async () => {
-    const out = {};
-    for (const key of ['home', 'away']) {
-      const st = [], su = [];
-      $$(`[data-lp^="${key}:"]`, dlg).forEach(s => { const id = s.dataset.lp.split(':')[1]; if (s.value === 'S') st.push(id); else if (s.value === 'U') su.push(id); });
-      if (st.length > 11 || su.length > 7) return toast('Máximo 11 titulares e 7 suplentes por equipa.');
-      out[key] = { starters: st, subs: su, coach: $(`[data-coach="${key}"]`, dlg).value || null };
+  function ecra() {
+    const topo = h('div', { class: 'topo' }, h('div', { class: 'linha' },
+      dentro ? h('button', { class: 'icone', 'aria-label': 'Abrir menu', onclick: () => { menu = true; desenhar(); } }, svg('M3 6h18M3 12h18M3 18h18')) : null,
+      h('span', { class: 'cresce titulo' }, 'Administrador'),
+      dentro ? h('button', { onclick: async () => { await A.sair(); dentro = false; tokens = []; menu = false; vista = null; desenhar(); } }, 'Sair') : null));
+    const avisos = [dados.demo ? h('div', { class: 'aviso' }, 'Demonstração: dados de exemplo, só neste navegador.') : null,
+      erro ? h('div', { class: 'erro', role: 'alert' }, erro) : null, fonte.semRede ? h('div', { class: 'erro' }, 'Sem ligação à base de dados.') : null];
+    if (dentro === null) return [topo, h('div', { class: 'corpo' }, 'A carregar.')];
+    if (!dentro) {
+      const ate = bloqueadoAte(), restam = LIMITE - tentativas().n;
+      const falta = Math.max(0, Math.ceil((ate - Date.now()) / 1000));
+      const caixa = (k, tipo, texto, extra) => h('input', { class: 'caixa', 'data-k': k, type: tipo, placeholder: texto, value: f[k], disabled: !!ate,
+        oninput: (e) => { f[k] = e.target.value; }, ...extra });
+      return [dados.demo ? h('div', { class: 'aviso' }, 'Demonstração: dados de exemplo, só neste navegador.') : null,
+        h('form', { class: 'login', onsubmit: async (e) => {
+          e.preventDefault();
+          if (bloqueadoAte()) return desenhar();
+          try {
+            await A.entrar(f.email.trim(), f.senha);
+            guardarLocal('pb-tentativas', { n: 0, ate: 0 }); guardarLocal('pb-manter', !!f.manter);
+            try { sessionStorage.setItem('pb-aberta', '1'); } catch (z) { /* sem armazenamento */ }
+            dentro = true; erro = ''; f.info = ''; f.senha = ''; await lerTokens(); await fonte.atualizar();
+          } catch (x) {
+            f.senha = '';
+            if (/fetch|network|failed/i.test(x.message)) erro = 'Sem ligação. Esta tentativa não foi contada.';
+            else {
+              const n = tentativas().n + 1;
+              guardarLocal('pb-tentativas', { n, ate: n >= LIMITE ? Date.now() + BLOQUEIO_MS : 0 });
+              erro = n >= LIMITE ? '' : 'Palavra-passe ou email errados. Restam ' + (LIMITE - n) + (LIMITE - n === 1 ? ' tentativa.' : ' tentativas.');
+            }
+          }
+          desenhar();
+        } },
+        h('h1', { class: 'login-titulo' }, 'Entrar na conta'),
+        ate ? h('div', { class: 'login-erro', role: 'alert', 'data-bloqueio': true }, 'Demasiadas tentativas. Tenta de novo dentro de ' + Math.floor(falta / 60) + ':' + String(falta % 60).padStart(2, '0') + '.') : null,
+        dados.demo ? null : caixa('email', 'email', 'Email', { autocomplete: 'username', 'aria-label': 'Email' }),
+        h('div', { class: 'login-senha' },
+          caixa('senha', f.ver ? 'text' : 'password', 'Palavra-passe', { autocomplete: 'current-password', 'aria-label': 'Palavra-passe' }),
+          h('button', { class: 'login-olho', 'aria-label': f.ver ? 'Esconder palavra-passe' : 'Mostrar palavra-passe', disabled: !!ate,
+            onclick: () => { f.ver = !f.ver; desenhar(); } }, svg(f.ver ? 'M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM3 3l18 18' : 'M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z'))),
+        erro ? h('div', { class: 'login-erro', role: 'alert' }, erro) : null,
+        !ate && restam < LIMITE && !erro ? h('div', { class: 'sub' }, 'Tentativas restantes: ' + restam) : null,
+        h('label', { class: 'login-manter' }, h('input', { type: 'checkbox', 'data-k': 'manter', checked: !!f.manter, disabled: !!ate, onchange: (e) => { f.manter = e.target.checked; } }), 'Mantenha-me com sessão iniciada'),
+        h('button', { class: 'login-botao', type: 'submit', disabled: !!ate }, 'Iniciar Sessão'),
+        h('div', { class: 'login-ajuda' }, 'Esqueceu a sua ', h('button', { class: 'login-link', onclick: () => {
+          f.info = dados.demo ? 'Na demonstração a palavra-passe é demo123.' : 'Para redefinir: no Supabase abre Authentication > Users, escolhe a tua conta e usa "Send password recovery".'; desenhar(); } }, 'palavra-passe'), ' ?'),
+        f.info ? h('div', { class: 'aviso', style: 'margin:0' }, f.info) : null),
+        fonte.semRede ? h('div', { class: 'erro' }, 'Sem ligação à base de dados.') : null];
     }
-    const r = await run(sb.from('matches').update({ lineup: out }).eq('id', mid), 'Formação guardada');
-    if (r) dlg.close();
-  };
-}
-
-/* ---------- eventos ---------- */
-document.addEventListener('submit', async e => {
-  e.preventDefault();
-  if (e.target.id === 'login') {
-    const email = $('#em').value.trim(), password = $('#pw').value;
-    const { error } = await sb.auth.signInWithPassword({ email, password });
-    if (error) {
-      const l = lock(); const n = (l.n || 0) + 1;
-      setLock(n >= 3 ? { n: 0, until: Date.now() + 15 * 60000 } : { n });
-      A.loginErr = n >= 3 ? '' : `Credenciais inválidas. Tentativas: ${n}/3.`;
-      draw();
-    } else { setLock({}); A.loginErr = ''; }
-    return;
+    const bd = fonte.bd;
+    if (!bd) return [topo, avisos, h('div', { class: 'corpo' }, 'A carregar.')];
+    const gaveta = menu ? h('div', { class: 'fundo' }, h('nav', { class: 'gaveta' },
+      [['jornadas', 'Jornadas'], ['classificacao', 'Classificação'], ['equipas', 'Equipas'], ['multas', 'Multas'], ['transferencias', 'Transferências'], ['definicoes', 'Definições'], ['sobre', 'Sobre nós']].map((p) => h('button', { style: 'background:' + CORES[p[0]] + ';color:#fff;border:0;font-weight:700', onclick: () => { vista = p[0]; menu = false; erro = ''; desenhar(); window.scrollTo(0, 0); } }, p[1])),
+      h('button', { onclick: () => { menu = false; desenhar(); } }, 'Fechar')),
+      h('button', { class: 'cresce', 'aria-label': 'Fechar menu', style: 'background:transparent;border:0', onclick: () => { menu = false; desenhar(); } })) : null;
+    if (vista) {
+      const t = { definicoes: ['Definições', definicoes], sobre: ['Sobre nós', sobre], jornadas: ['Jornadas', jornadas], classificacao: ['Classificação', tabela], equipas: ['Equipas', listaEquipas], multas: ['Multas', financas], transferencias: ['Transferências', mais] }[vista];
+      return [topo, avisos, h('div', { class: 'corpo' }, h('div', { class: 'linha' }, seta(() => { vista = null; desenhar(); }), h('span', { class: 'titulo', style: 'color:' + CORES[vista] }, t[0])), t[1](bd)), gaveta];
+    }
+    return [topo, avisos, h('div', { class: 'corpo' }, h('div', { class: 'titulo' }, 'Jogos'), jogos(bd)), gaveta];
   }
-  const f = e.target.dataset.form; if (!f) return;
-  if (f === 'addTeam') {
-    await run(sb.from('teams').insert({ name: $('#tn').value.trim(), category: $('#tc').value.trim() || null, logo_url: $('#tl').value.trim() || null }), 'Equipa adicionada');
-  } else if (f === 'addPlayer') {
-    await run(sb.from('players').insert({ team_id: A.pickTeam, name: $('#pn').value.trim(), number: $('#pu').value === '' ? null : +$('#pu').value, role: $('#pr').value }), 'Adicionado');
-  } else if (f === 'addMatch') {
-    const h = $('#mh').value, a = $('#ma').value;
-    if (!h || !a || h === a) return toast('Escolhe duas equipas diferentes.');
-    const r = await sb.from('matches').insert({ round: $('#mr').value ? +$('#mr').value : null, field: $('#mf').value.trim() || null, home_team: h, away_team: a, kickoff: $('#mk').value ? new Date($('#mk').value).toISOString() : null }).select('id').single();
-    if (r.error) return toast('Erro: ' + r.error.message);
-    await run(sb.from('match_tokens').insert({ match_id: r.data.id }), 'Jogo criado');
-  } else if (f === 'addFine') {
-    if (!A.finePick) return toast('Escolhe a equipa.');
-    await run(sb.from('fines').insert({ team_id: A.finePick, player_id: $('#fp').value || null, kind: $('#fk').value, amount: +$('#fa').value }), 'Multa registada');
-  }
-});
 
-document.addEventListener('change', e => {
-  if (e.target.id === 'pt') { A.pickTeam = e.target.value; draw(); }
-  if (e.target.id === 'ft') { A.finePick = e.target.value; draw(); const s = $('#ft'); if (s) s.value = A.finePick; }
-});
-
-document.addEventListener('click', async e => {
-  const b = e.target.closest('button'); if (!b) return;
-  const d = b.dataset;
-  if (b.id === 'out') return sb.auth.signOut();
-  if (d.tab) { A.tab = d.tab; return draw(); }
-  if (d.copy) { const l = linkOf(d.copy); try { await navigator.clipboard.writeText(l); toast('Link copiado'); } catch { toast('Seleciona e copia o link manualmente.'); } return; }
-  if (d.newlink) return confirm('Gerar um novo link? O link antigo deixa de funcionar.') && run(sb.from('match_tokens').update({ token: crypto.randomUUID() }).eq('match_id', d.newlink), 'Novo link gerado');
-  if (d.lineup) return lineupDialog(d.lineup);
-  if (d.reset) return confirm('Repor o jogo? Apaga todos os eventos e volta a "Agendado".') && (async () => {
-    await sb.from('events').delete().eq('match_id', d.reset);
-    await run(sb.from('matches').update({ status: 'scheduled', started_at: null }).eq('id', d.reset), 'Jogo reposto');
-  })();
-  if (d.delev) return confirm('Apagar este evento?') && run(sb.from('events').delete().eq('id', d.delev), 'Apagado');
-  if (d.delmatch) return confirm('Apagar o jogo e todos os eventos?') && run(sb.from('matches').delete().eq('id', d.delmatch), 'Jogo apagado');
-  if (d.delteam) return confirm('Apagar a equipa e os seus jogadores?') && run(sb.from('teams').delete().eq('id', d.delteam), 'Equipa apagada');
-  if (d.delplayer) return confirm('Apagar?') && run(sb.from('players').delete().eq('id', d.delplayer), 'Apagado');
-  if (d.delfine) return confirm('Apagar a multa?') && run(sb.from('fines').delete().eq('id', d.delfine), 'Multa apagada');
-  if (d.savepaid) return run(sb.from('fines').update({ paid: +$(`[data-paid="${d.savepaid}"]`).value || 0 }).eq('id', d.savepaid), 'Guardado');
-  if (d.savereg) return run(sb.from('registrations').upsert({ team_id: d.savereg, fee: +$(`[data-fee="${d.savereg}"]`).value || 0, paid: +$(`[data-rpaid="${d.savereg}"]`).value || 0 }), 'Guardado');
-});
-
-/* ---------- arranque ---------- */
-sb.auth.onAuthStateChange((_ev, s) => {
-  A.session = s;
-  if (s) load(); else draw();
-});
-sb.auth.getSession().then(({ data }) => { A.session = data.session; if (A.session) load(); else draw(); });
-sb.channel('admin')
-  .on('postgres_changes', { event: '*', schema: 'public', table: 'events' }, () => A.session && load())
-  .on('postgres_changes', { event: '*', schema: 'public', table: 'matches' }, () => A.session && load())
-  .subscribe();
+  A.sessao().then(async (s) => {
+    if (s && !dados.demo && !lerLocal('pb-manter') && !sessionStorage.getItem('pb-aberta')) { await A.sair(); s = false; }
+    dentro = s; if (s) await lerTokens(); desenhar(); }).catch(() => { dentro = false; desenhar(); });
+  desenhar();
+})();
