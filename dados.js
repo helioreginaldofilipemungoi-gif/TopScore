@@ -184,7 +184,11 @@ function criarSupabase(cfg, papel) {
       atual: async () => { const { session } = ver(await sb.auth.getSession()); return session ? session.user.email : null; },
       entrar: async (email, password) => { ver(await sb.auth.signInWithPassword({ email, password })); },
       registar: async (email, password, nome) => { ver(await sb.auth.signUp({ email, password, options: { data: { nome } } })); },
-      sair: async () => { await sb.auth.signOut(); }
+      sair: async () => { await sb.auth.signOut(); },
+      social: async (provider) => { ver(await sb.auth.signInWithOAuth({ provider, options: { redirectTo: location.href.split('#')[0] } })); },
+      recuperar: async (email) => { ver(await sb.auth.resetPasswordForEmail(email, { redirectTo: location.href.split('#')[0] })); },
+      novaSenha: async (password) => { ver(await sb.auth.updateUser({ password })); },
+      aoRecuperar: (f) => { sb.auth.onAuthStateChange((evento) => { if (evento === 'PASSWORD_RECOVERY') setTimeout(f, 0); }); }
     }
   };
 }

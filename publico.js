@@ -2,7 +2,7 @@
 (() => {
   const raiz = document.getElementById('app');
   const dados = criarDados('publico');
-  let menu = false, pesquisa = '', registar = false, mensagem = '', conta = null, toast = null, vistos = null;
+  let menu = false, pesquisa = '', registar = false, mensagem = '', verSenha = false, recuperacao = false, conta = null, toast = null, vistos = null;
   const form = { nome: '', email: '', senha: '' };
   const desenhar = () => montar(raiz, ecra);
   const fonte = acompanhar(dados, () => { avisarGolos(); desenhar(); });
@@ -12,6 +12,8 @@
   };
   window.addEventListener('hashchange', () => { menu = false; mensagem = ''; form.senha = ''; desenhar(); window.scrollTo(0, 0); });
   if (dados.conta) dados.conta.atual().then((e) => { conta = e; desenhar(); }).catch(() => {});
+
+  if (dados.conta) dados.conta.aoRecuperar(() => { recuperacao = true; ir('conta'); });
 
   function avisarGolos() {
     const agora = new Map();
@@ -146,32 +148,76 @@
       .map((p) => item(('Nº ' + p.n + ' ' + nomeJogador(bd, p.equipa, p.n)).trim() + ' · ' + nomeEquipa(bd, p.equipa), 'Golos: ' + p.g + ' · Assistências: ' + p.a)));
   }
 
+  // Executa uma ação da conta e mostra o resultado; na demonstração não há contas.
+  async function comConta(acao, sucesso) {
+    if (!dados.conta) mensagem = 'Disponível quando a base de dados estiver ligada.';
+    else {
+      try { await acao(); mensagem = sucesso || ''; conta = await dados.conta.atual(); }
+      catch (e) { mensagem = 'Não foi possível: ' + e.message; }
+    }
+    desenhar();
+  }
+
   function paginaConta() {
-    if (!dados.conta) return item('Disponível quando a base de dados estiver ligada.', 'Neste modo de demonstração não escrevas dados reais.');
-    if (conta) return [item('Sessão iniciada', conta), h('button', { onclick: async () => { await dados.conta.sair(); conta = null; desenhar(); } }, 'Terminar sessão')];
-    const campo = (k, rotulo, tipo) => h('label', {}, rotulo, h('input', { type: tipo, 'data-k': k, value: form[k], oninput: (e) => { form[k] = e.target.value; } }));
-    const aba = (v, t) => h('button', { 'aria-pressed': String(registar === v), onclick: () => { registar = v; mensagem = ''; desenhar(); } }, t);
-    return [h('div', { class: 'duas' }, aba(false, 'Iniciar sessão'), aba(true, 'Registar')),
-      registar ? campo('nome', 'Nome', 'text') : null, campo('email', 'Email', 'email'), campo('senha', 'Palavra-passe', 'password'),
-      h('button', { class: 'primario', onclick: async () => {
-        try {
-          if (registar) { await dados.conta.registar(form.email.trim(), form.senha, form.nome.trim()); mensagem = 'Conta criada. Verifica o teu email para confirmar.'; }
-          else { await dados.conta.entrar(form.email.trim(), form.senha); mensagem = ''; }
-          conta = await dados.conta.atual(); form.senha = '';
-        } catch (e) { mensagem = 'Não foi possível: ' + e.message; }
-        desenhar();
-      } }, registar ? 'Registar' : 'Entrar'),
-      mensagem ? h('div', { class: 'aviso' }, mensagem) : null];
+    const voltar = h('div', { class: 'linha' }, seta(() => ir('')));
+    const aviso = mensagem ? h('div', { class: 'aviso', role: 'status' }, mensagem) : null;
+    if (conta && !recuperacao) return h('div', { class: 'entrada' }, voltar, item('Sessão iniciada', conta),
+      h('button', { onclick: async () => { await dados.conta.sair(); conta = null; desenhar(); } }, 'Terminar sessão'));
+    let botao;
+    const pronto = () => (recuperacao ? form.senha : form.email.trim() && form.senha && (!registar || form.nome.trim()));
+    const campo = (k, rotulo, tipo, auto) => h('input', { type: tipo, 'data-k': k, value: form[k], placeholder: rotulo, 'aria-label': rotulo, autocomplete: auto,
+      oninput: (e) => { form[k] = e.target.value; botao.disabled = !pronto(); } });
+    const senha = (rotulo) => h('div', { class: 'senha' }, campo('senha', rotulo, verSenha ? 'text' : 'password', registar || recuperacao ? 'new-password' : 'current-password'),
+      h('button', { 'aria-label': verSenha ? 'Esconder palavra-passe' : 'Mostrar palavra-passe', 'aria-pressed': String(verSenha), onclick: () => { verSenha = !verSenha; desenhar(); } },
+        svg('M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0')));
+    const principal = (texto, acao) => { botao = h('button', { class: 'entrar', onclick: acao }, texto); botao.disabled = !pronto(); return botao; };
+    if (recuperacao) return h('div', { class: 'entrada' }, voltar, h('h1', {}, 'Nova palavra-passe'), senha('Nova palavra-passe'),
+      principal('Guardar', () => comConta(async () => { await dados.conta.novaSenha(form.senha); recuperacao = false; form.senha = ''; }, 'Palavra-passe alterada.')), aviso);
+    const social = (classe, id, texto) => h('button', { class: classe, onclick: () => comConta(() => dados.conta.social(id)) }, texto);
+    return h('div', { class: 'entrada' }, voltar, h('h1', {}, registar ? 'Registar' : 'Iniciar sessão'),
+      registar ? campo('nome', 'Nome', 'text', 'name') : null,
+      campo('email', 'E-mail', 'email', 'email'), senha('Palavra-passe'),
+      registar ? null : h('button', { class: 'texto direita', onclick: () => {
+        if (!form.email.trim()) { mensagem = 'Escreve primeiro o teu e-mail.'; return desenhar(); }
+        comConta(() => dados.conta.recuperar(form.email.trim()), 'Se o e-mail tiver conta, vais receber uma mensagem para mudar a palavra-passe.');
+      } }, 'Esqueceu a palavra-passe?'),
+      principal(registar ? 'Registar' : 'Iniciar sessão', () => comConta(async () => {
+        if (registar) await dados.conta.registar(form.email.trim(), form.senha, form.nome.trim());
+        else await dados.conta.entrar(form.email.trim(), form.senha);
+        form.senha = '';
+      }, registar ? 'Conta criada. Verifica o teu e-mail para confirmar.' : '')),
+      aviso,
+      h('div', { class: 'divisor' }, 'Acesso rápido'),
+      social('facebook', 'facebook', 'Iniciar sessão com o Facebook'),
+      social('google', 'google', 'Entrar com conta do Google'),
+      h('div', { class: 'rodape' }, registar ? 'Já tem conta? ' : 'Não tem conta? ',
+        h('button', { class: 'texto', onclick: () => { registar = !registar; mensagem = ''; form.senha = ''; desenhar(); } }, registar ? 'Iniciar sessão' : 'Registar-se')));
   }
 
   const PAGINAS = { competicoes: 'Competições', calendario: 'Calendário', equipas: 'Equipas', jogadores: 'Jogadores', transferencias: 'Transferências', disciplina: 'Situação Disciplinar', definicoes: 'Definições', conta: 'Iniciar sessão ou registar' };
+
+  // "Todos contra todos" e "Grupos" abrem em páginas separadas, cada uma só com as suas tabelas.
+  const TIPOS_COMP = { liga: 'Todos contra todos', grupos: 'Grupos' };
+  function paginaCompeticoes(bd, tipo) {
+    const cf = configComp(bd), todas = competicoes(bd);
+    const blocos = { liga: todas.filter((c) => c.nome === TIPOS_COMP.liga), grupos: todas.filter((c) => c.nome !== TIPOS_COMP.liga) };
+    const voltas = (v) => (v === 2 ? '2 voltas' : '1 volta');
+    if (!TIPOS_COMP[tipo]) return Object.keys(TIPOS_COMP).map((k) => ligacao(TIPOS_COMP[k],
+      (k === 'liga' ? blocos.liga.reduce((n, c) => n + c.ids.length, 0) + ' equipas · ' + voltas(cf.ligaVoltas)
+        : blocos.grupos.length + ' grupos · ' + voltas(cf.gruposVoltas)), () => ir('competicoes/' + k)));
+    if (!blocos[tipo].length) return item('Ainda não há equipas nesta competição.');
+    return [blocos[tipo].map((c) => [tipo === 'grupos' ? h('div', { class: 'seccao' }, c.nome) : null, tabelaClassificacao(bd, c.ids, [])]),
+      h('div', { class: 'sub' }, 'Só contam jogos terminados. Vitória 3, empate 1. Desempate: pontos, diferença de golos, golos marcados.')];
+  }
 
   function gaveta() {
     const fechar = () => { menu = false; desenhar(); };
     return h('div', { class: 'fundo' }, h('nav', { class: 'gaveta' },
       h('button', { class: 'escuro linha', onclick: () => ir('conta') }, h('span', { class: 'cresce' }, PAGINAS.conta), svg('M9 5l7 7-7 7')),
       h('hr', { style: 'width:100%' }),
-      ['definicoes', 'transferencias', 'competicoes', 'calendario', 'equipas', 'jogadores', 'disciplina'].map((p) => h('button', { onclick: () => ir(p) }, PAGINAS[p])),
+      ['transferencias', 'competicoes', 'calendario', 'equipas', 'jogadores', 'disciplina'].map((p) => h('button', { onclick: () => ir(p) }, PAGINAS[p])),
+      h('hr', { style: 'width:100%' }),
+      h('button', { onclick: () => ir('definicoes') }, PAGINAS.definicoes),
       h('button', { onclick: fechar }, 'Fechar')),
     h('button', { class: 'cresce', 'aria-label': 'Fechar menu', style: 'background:transparent;border:0', onclick: fechar }));
   }
@@ -188,6 +234,7 @@
     const avisos = [dados.demo ? h('div', { class: 'aviso' }, 'Demonstração: dados de exemplo, só neste navegador.') : null,
       fonte.semRede ? h('div', { class: 'erro' }, 'Sem rede. Os resultados podem estar desatualizados.') : null];
     if (!bd) return [topo, avisos, h('div', { class: 'corpo' }, 'A carregar.')];
+    if (pagina === 'conta') return [paginaConta(), menu ? gaveta() : null];
     let corpo;
     if (pagina === 'jogo') {
       const m = bd.matches.find((x) => x.id === Number(partes[1]));
@@ -198,23 +245,20 @@
         h('div', { class: 'abas', style: 'padding:0' }, abas.map((a) => h('button', { 'aria-pressed': String(a[0] === aba), onclick: () => { location.replace('#/jogo/' + m.id + '/' + a[0]); } }, a[1]))),
         separador(bd, m, aba)];
     } else if (PAGINAS[pagina]) {
-      const voltar = () => ir(pagina === 'disciplina' && partes.length > 1 ? partes.slice(0, -1).join('/') : '');
+      const voltar = () => ir((pagina === 'disciplina' || pagina === 'competicoes') && partes.length > 1 ? partes.slice(0, -1).join('/') : '');
       const equipas = bd.teams.slice().sort((a, b) => a.name.localeCompare(b.name));
       const conteudo = {
-        competicoes: () => { const cf = configComp(bd); return competicoes(bd).map((c) => { const v = c.nome === 'Todos contra todos' ? cf.ligaVoltas : cf.gruposVoltas;
-          return ligacao(c.nome, c.ids.length + ' equipas · ' + (v === 2 ? '2 voltas' : '1 volta') + ' · ver classificação', () => ir('classificacao')); }); },
+        competicoes: () => paginaCompeticoes(bd, partes[1]),
         calendario: () => calendario(bd),
         equipas: () => equipas.map((t) => ligacao(t.name, compDe(bd, t.id) + ' · Ver jogos', () => { pesquisa = t.name; ir(''); })),
         jogadores: () => jogadores(bd),
         transferencias: () => seccao('Transferências', bd.transfers.slice().reverse().map((t) => item(t.player_name + ' · ' + nomeEquipa(bd, t.from_team) + ' para ' + nomeEquipa(bd, t.to_team), t.note)), 'Sem transferências registadas.'),
         disciplina: () => disciplina(bd, partes),
-        definicoes: () => ligacao('Avisos de golos com a página aberta', lerLocal('pb-avisos') ? 'Ligado' : 'Desligado', () => { guardarLocal('pb-avisos', !lerLocal('pb-avisos')); desenhar(); }),
-        conta: paginaConta
+        definicoes: () => ligacao('Avisos de golos com a página aberta', lerLocal('pb-avisos') ? 'Ligado' : 'Desligado', () => { guardarLocal('pb-avisos', !lerLocal('pb-avisos')); desenhar(); })
       }[pagina]();
-      const titulo = pagina === 'disciplina' && partes[2] !== undefined ? nomesCategorias[partes[2]] : PAGINAS[pagina];
+      const titulo = pagina === 'disciplina' && partes[2] !== undefined ? nomesCategorias[partes[2]]
+        : pagina === 'competicoes' && TIPOS_COMP[partes[1]] ? TIPOS_COMP[partes[1]] : PAGINAS[pagina];
       corpo = [h('div', { class: 'linha' }, seta(voltar), h('span', { class: 'titulo' }, titulo)), conteudo];
-    } else if (pagina === 'classificacao') {
-      corpo = [h('div', { class: 'linha' }, seta(() => ir('competicoes')), h('span', { class: 'titulo' }, 'Classificação')), tabela(bd, [])];
     } else {
       corpo = [h('div', { class: 'titulo' }, 'Resultados'), resultados(bd)];
     }
